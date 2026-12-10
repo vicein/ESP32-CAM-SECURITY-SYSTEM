@@ -7,8 +7,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Form, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, Response
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Form, HTTPException, UploadFile, File
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse, Response, FileResponse
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 BASE = Path(__file__).parent
@@ -35,6 +35,46 @@ last_device_message = "Waiting for camera"
 last_command_ack = "No commands sent"
 device_queue: Optional[asyncio.Queue] = None
 frame_condition = asyncio.Condition()
+
+# Recordings are stored locally. On Render Free this storage is ephemeral; use a
+# paid service disk mounted at /var/data and set RECORDINGS_DIR=/var/data/recordings
+# to keep clips across deploys and restarts.
+RECORDINGS_DIR = Path(os.getenv("RECORDINGS_DIR", str(BASE / "recordings"))).expanduser()
+MAX_RECORDING_BYTES = 120 * 1024 * 1024
+MAX_RECORDINGS_STORAGE_BYTES = int(os.getenv("MAX_RECORDINGS_STORAGE_MB", "512")) * 1024 * 1024
+ALLOWED_RECORDING_TYPES = {"video/webm": ".webm", "video/mp4": ".mp4"}
+
+
+def recording_path(filename: str) -> Path:
+    # Never trust a client-supplied path. Accept only generated recording names.
+    import re
+    if not re.fullmatch(r"jb-cam-[0-9]{13}-[0-9a-f]{8}\.(?:webm|mp4)", filename):
+        raise HTTPException(404, "Recording not found")
+    return RECORDINGS_DIR / filename
+
+
+def list_recordings():
+    try:
+        RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        files = list(RECORDINGS_DIR.iterdir())
+    except OSError:
+        return []
+    items = []
+    for path in files:
+        if not path.is_file() or not path.name.startswith("jb-cam-") or path.suffix not in {".webm", ".mp4"}:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        items.append({
+            "filename": path.name,
+            "created_at": stat.st_mtime,
+            "size_bytes": stat.st_size,
+            "url": f"/api/recordings/{path.name}",
+            "download_url": f"/api/recordings/{path.name}/download",
+        })
+    return sorted(items, key=lambda item: item["created_at"], reverse=True)
 
 
 def configured() -> bool:
@@ -120,6 +160,7 @@ async def status(request: Request):
         "last_device_message": last_device_message,
         "last_command_ack": last_command_ack,
         "has_frame": latest_frame is not None,
+        "recordings_count": len(list_recordings()),
     }
 
 
@@ -198,6 +239,98 @@ async def snapshot(request: Request):
             return Response(latest_frame, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
         await asyncio.sleep(0.08)
     raise HTTPException(504, "Camera did not return a fresh snapshot in time")
+
+
+@app.post("/api/recordings/upload")
+async def upload_recording(request: Request, file: UploadFile = File(...)):
+    """Store a browser-recorded WebM/MP4 clip on the service filesystem."""
+    require_session(request)
+    content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    extension = ALLOWED_RECORDING_TYPES.get(content_type)
+    if not extension:
+        await file.close()
+        raise HTTPException(415, "Only browser video recordings (WebM or MP4) are accepted")
+
+    try:
+        RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+        used_bytes = sum(p.stat().st_size for p in RECORDINGS_DIR.iterdir() if p.is_file())
+    except OSError as exc:
+        await file.close()
+        raise HTTPException(507, "Recording storage cannot be read") from exc
+    filename = f"jb-cam-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}{extension}"
+    destination = recording_path(filename)
+    total = 0
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_RECORDING_BYTES:
+                    raise HTTPException(413, "Recording is too large (maximum 120 MB per clip)")
+                if used_bytes + total > MAX_RECORDINGS_STORAGE_BYTES:
+                    raise HTTPException(507, "Video gallery storage is full; download or delete old clips")
+                output.write(chunk)
+        if total < 1024:
+            raise HTTPException(422, "Recording is empty or too short")
+    except HTTPException:
+        destination.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(507, "Recording storage is unavailable or full") from exc
+    finally:
+        await file.close()
+
+    return {
+        "ok": True,
+        "message": "Recording saved to the server gallery",
+        "recording": {
+            "filename": filename,
+            "created_at": destination.stat().st_mtime,
+            "size_bytes": total,
+            "url": f"/api/recordings/{filename}",
+            "download_url": f"/api/recordings/{filename}/download",
+        },
+    }
+
+
+@app.get("/api/recordings")
+async def recordings(request: Request):
+    require_session(request)
+    return {"recordings": list_recordings()}
+
+
+@app.get("/api/recordings/{filename}")
+async def play_recording(filename: str, request: Request):
+    require_session(request)
+    path = recording_path(filename)
+    if not path.is_file():
+        raise HTTPException(404, "Recording not found")
+    media_type = "video/mp4" if path.suffix == ".mp4" else "video/webm"
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/recordings/{filename}/download")
+async def download_recording(filename: str, request: Request):
+    require_session(request)
+    path = recording_path(filename)
+    if not path.is_file():
+        raise HTTPException(404, "Recording not found")
+    media_type = "video/mp4" if path.suffix == ".mp4" else "video/webm"
+    return FileResponse(path, media_type=media_type, filename=filename,
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.delete("/api/recordings/{filename}")
+async def delete_recording(filename: str, request: Request):
+    require_session(request)
+    path = recording_path(filename)
+    if not path.is_file():
+        raise HTTPException(404, "Recording not found")
+    path.unlink()
+    return {"ok": True, "message": "Recording deleted"}
 
 @app.get("/stream.mjpg")
 async def stream(request: Request):

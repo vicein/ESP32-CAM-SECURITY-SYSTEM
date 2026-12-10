@@ -20,9 +20,9 @@
 // -------------------- EDIT THESE SETTINGS --------------------
 const char* WIFI_SSID = "Band4band";
 const char* WIFI_PASSWORD = "32323qwerty";
-const char* RENDER_HOST = "YOUR-SERVICE.onrender.com"; // hostname only; no https://
+const char* RENDER_HOST = "https://jb-camera-v1.onrender.com/"; // hostname only; no https://
 const uint16_t RENDER_PORT = 443;
-const char* DEVICE_TOKEN = "PASTE_THE_RENDER_DEVICE_TOKEN_HERE";
+const char* DEVICE_TOKEN = "iYCWlzc5COzK2r6kc_kW2ZBR1kcv1ghNLKQS-fE8gFYcq2BM";
 const char* TELEGRAM_BOT_TOKEN = "9250266722:AAG_-loDv4HRsngRVHiZkW9_Rs592ZzPdiA"; // optional; blank disables Telegram
 const char* TELEGRAM_CHAT_ID = "9260933788 ";   // optional; blank disables Telegram
 
