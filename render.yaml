@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: esp32-cam-security-dashboard
+    runtime: python
+    plan: free
+    rootDir: render_backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DEVICE_TOKEN
+        generateValue: true
+      - key: VIEWER_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
