@@ -114,7 +114,8 @@ async def health():
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page():
-    return (STATIC / "login.html").read_text(encoding="utf-8")
+    return HTMLResponse((STATIC / "login.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.post("/login")
@@ -141,7 +142,8 @@ async def logout():
 async def dashboard(request: Request):
     if not session_valid(request):
         return RedirectResponse("/login", status_code=303)
-    return (STATIC / "dashboard.html").read_text(encoding="utf-8")
+    return HTMLResponse((STATIC / "dashboard.html").read_text(encoding="utf-8"),
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
