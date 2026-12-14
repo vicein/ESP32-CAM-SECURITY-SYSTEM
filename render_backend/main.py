@@ -235,6 +235,16 @@ async def command(request: Request):
         enabled = bool(data.get("enabled"))
         cid = await queue_command({"type": "command", "command": "telegram", "enabled": enabled})
         return {"ok": True, "command_id": cid, "message": "Telegram setting sent to camera"}
+    if kind == "flash":
+        if "enabled" not in data and "auto_motion" not in data:
+            raise HTTPException(422, "Flash command requires 'enabled' or 'auto_motion'")
+        payload = {"type": "command", "command": "flash"}
+        if "enabled" in data:
+            payload["enabled"] = bool(data["enabled"])
+        if "auto_motion" in data:
+            payload["auto_motion"] = bool(data["auto_motion"])
+        cid = await queue_command(payload)
+        return {"ok": True, "command_id": cid, "message": "Flash setting sent to camera"}
     if kind == "snapshot":
         cid = await queue_command({"type": "command", "command": "snapshot"})
         return {"ok": True, "command_id": cid, "message": "Snapshot requested"}

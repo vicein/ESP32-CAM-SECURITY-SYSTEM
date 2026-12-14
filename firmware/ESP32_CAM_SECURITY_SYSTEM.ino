@@ -44,6 +44,7 @@ const char* TELEGRAM_CHAT_ID = "9260933788a";   // optional; blank disables Tele
 #define VSYNC_GPIO_NUM    25
 #define HREF_GPIO_NUM     23
 #define PCLK_GPIO_NUM     22
+#define FLASH_LED_GPIO     4
 
 static const uint32_t WIFI_RETRY_MS = 10000;
 static const uint32_t FRAME_INTERVAL_MS = 120;
@@ -67,6 +68,8 @@ bool streamEnabled = true;
 bool forceSnapshot = false;
 bool motionEnabled = true;
 bool telegramEnabled = true;
+bool flashOn = false;
+bool autoFlashOnMotion = false;
 bool motionLatched = false;
 bool havePreviousFrame = false;
 uint8_t motionSensitivity = 9; // percent of sampled pixels changed
@@ -90,6 +93,11 @@ void telegramTask(void* parameter);
 
 void* largeAlloc(size_t n) {
   return psramFound() ? (void*)ps_malloc(n) : (void*)malloc(n);
+}
+
+void setFlashLed(bool on) {
+  digitalWrite(FLASH_LED_GPIO, on ? HIGH : LOW);
+  flashOn = on;
 }
 
 void sendAck(const String& commandId, const String& message, bool ok = true) {
@@ -264,7 +272,7 @@ void handleCameraCommand(JsonDocument& doc) {
     motionConfirmFrames = (uint8_t)confirm;
     motionCooldownSeconds = (uint16_t)cooldown;
     motionConfirmCount = 0;
-    if (!motionEnabled) { motionLatched = false; lastMotionMessage = "Motion detection disabled"; }
+    if (!motionEnabled) { motionLatched = false; lastMotionMessage = "Motion detection disabled"; if (flashOn && autoFlashOnMotion) setFlashLed(false); }
     else lastMotionMessage = "Motion monitoring armed";
     sendAck(commandId, "Motion settings applied");
     return;
@@ -272,6 +280,17 @@ void handleCameraCommand(JsonDocument& doc) {
   if (command == "telegram") {
     telegramEnabled = doc["enabled"] | true;
     sendAck(commandId, telegramEnabled ? "Telegram alerts enabled" : "Telegram alerts disabled");
+    return;
+  }
+  if (command == "flash") {
+    autoFlashOnMotion = doc["auto_motion"] | autoFlashOnMotion;
+    if (doc["enabled"].is<bool>()) {
+      bool enabled = doc["enabled"] | false;
+      setFlashLed(enabled);
+      sendAck(commandId, enabled ? "Flash light on" : "Flash light off");
+    } else {
+      sendAck(commandId, autoFlashOnMotion ? "Automatic motion flash enabled" : "Automatic motion flash disabled");
+    }
     return;
   }
   sendAck(commandId, "Unknown command", false);
@@ -361,6 +380,7 @@ void updateMotion(camera_fb_t* fb) {
       motionLatched = true; motionConfirmCount = 0; stableFrameCount = 0;
       motionEventCount++; lastMotionMs = millis();
       lastMotionMessage = "Motion detected";
+      if (autoFlashOnMotion) setFlashLed(true);
       if (wsConnected && wsAuthenticated) {
         StaticJsonDocument<192> event;
         event["type"] = "motion"; event["detected"] = true;
@@ -392,6 +412,7 @@ void updateMotion(camera_fb_t* fb) {
       if (++stableFrameCount >= 12) {
         motionLatched = false; stableFrameCount = 0; motionConfirmCount = 0;
         lastMotionMessage = "Area clear; monitoring";
+        if (autoFlashOnMotion && flashOn) setFlashLed(false);
         if (wsConnected && wsAuthenticated) renderSocket.sendTXT("{\"type\":\"motion\",\"detected\":false,\"message\":\"Area clear; monitoring\"}");
       }
     } else stableFrameCount = 0;
@@ -471,11 +492,12 @@ void handleLocalRoot() {
   localServer.send(200, "text/html", "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a></p><p><a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p></body></html>");
 }
 void handleLocalStatus() {
-  StaticJsonDocument<256> d;
+  StaticJsonDocument<320> d;
   d["wifi"] = WiFi.status() == WL_CONNECTED ? "connected" : "disconnected";
   d["render"] = wsAuthenticated ? "connected" : "disconnected";
   d["motion_enabled"] = motionEnabled; d["motion_events"] = motionEventCount;
   d["last_motion"] = lastMotionMessage; d["last_alert"] = lastAlertMessage;
+  d["flash_on"] = flashOn; d["auto_flash"] = autoFlashOnMotion;
   String out; serializeJson(d, out); localServer.send(200, "application/json", out);
 }
 void handleLocalCapture() {
@@ -518,6 +540,7 @@ void setup() {
   cameraMutex = xSemaphoreCreateMutex();
   if (!cameraMutex) { Serial.println("Camera mutex allocation failed"); while (true) delay(1000); }
   if (!initializeCamera()) { Serial.println("Check OV2640 ribbon cable and stable 5V supply"); while (true) delay(1000); }
+  pinMode(FLASH_LED_GPIO, OUTPUT); setFlashLed(false);
 
   WiFi.mode(WIFI_STA); WiFi.setSleep(false); WiFi.setAutoReconnect(true); WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("Connecting to Wi-Fi"); uint32_t started = millis();
