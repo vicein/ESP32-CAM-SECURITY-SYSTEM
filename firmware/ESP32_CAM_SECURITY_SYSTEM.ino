@@ -46,7 +46,7 @@ const char* TELEGRAM_CHAT_ID = "9260933788a";   // optional; blank disables Tele
 #define PCLK_GPIO_NUM     22
 
 static const uint32_t WIFI_RETRY_MS = 10000;
-static const uint32_t FRAME_INTERVAL_MS = 350;
+static const uint32_t FRAME_INTERVAL_MS = 120;
 static const uint32_t MOTION_INTERVAL_MS = 450;
 static const uint32_t WS_RETRY_MS = 5000;
 static const uint8_t SAMPLE_STEP = 4;
@@ -80,7 +80,7 @@ int currentQuality = 12;
 framesize_t currentFrameSize = FRAMESIZE_QVGA;
 uint8_t* previousGray = nullptr;
 size_t previousGrayCount = 0;
-uint32_t lastFrameMs = 0, lastMotionMs = 0, lastTelegramMs = 0, lastWifiRetryMs = 0, lastWsRetryMs = 0, lastStatusMs = 0;
+uint32_t lastFrameMs = 0, lastMotionMs = 0, lastMotionAnalysisMs = 0, lastTelegramMs = 0, lastWifiRetryMs = 0, lastWsRetryMs = 0, lastStatusMs = 0;
 uint32_t motionEventCount = 0;
 String lastMotionMessage = "Monitoring";
 String lastAlertMessage = "Telegram not configured";
@@ -470,125 +470,6 @@ void telegramTask(void* parameter) {
 void handleLocalRoot() {
   localServer.send(200, "text/html", "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a></p><p><a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p></body></html>");
 }
-void hanray; previousGrayCount = count; havePreviousFrame = true;
-
-  if (!motionLatched) {
-    if (changedPercent >= motionSensitivity) {
-      if (motionConfirmCount < 255) motionConfirmCount++;
-    } else motionConfirmCount = 0;
-    if (motionConfirmCount >= motionConfirmFrames) {
-      motionLatched = true; motionConfirmCount = 0; stableFrameCount = 0;
-      motionEventCount++; lastMotionMs = millis();
-      lastMotionMessage = "Motion detected";
-      if (wsConnected && wsAuthenticated) {
-        StaticJsonDocument<192> event;
-        event["type"] = "motion"; event["detected"] = true;
-        event["message"] = "Motion detected"; event["event_count"] = motionEventCount;
-        String out; serializeJson(event, out); renderSocket.sendTXT(out);
-      }
-      Serial.printf("Motion detected; event %lu\n", (unsigned long)motionEventCount);
-      if (telegramEnabled && TELEGRAM_BOT_TOKEN[0] && TELEGRAM_CHAT_ID[0]) {
-        bool cooldownReady = (lastTelegramMs == 0) || (millis() - lastTelegramMs >= (uint32_t)motionCooldownSeconds * 1000UL);
-        if (cooldownReady) {
-          lastTelegramMs = millis();
-          // Snapshot is copied while the camera frame is still valid.
-          uint8_t* copy = (uint8_t*)largeAlloc(fb->len);
-          if (copy) {
-            memcpy(copy, fb->buf, fb->len);
-            TelegramJob* job = (TelegramJob*)malloc(sizeof(TelegramJob));
-            if (job) {
-              job->jpeg = copy; job->length = fb->len;
-              if (xTaskCreatePinnedToCore(telegramTask, "telegramAlert", 8192, job, 1, nullptr, 1) != pdPASS) {
-                free(copy); free(job); lastAlertMessage = "Telegram task could not start";
-              }
-            } else free(copy);
-          }
-        } else Serial.println("Telegram alert skipped by configured cooldown");
-      }
-    }
-  } else {
-    if (changedPercent < max(2, motionSensitivity / 2)) {
-      if (++stableFrameCount >= 12) {
-        motionLatched = false; stableFrameCount = 0; motionConfirmCount = 0;
-        lastMotionMessage = "Area clear; monitoring";
-        if (wsConnected && wsAuthenticated) renderSocket.sendTXT("{\"type\":\"motion\",\"detected\":false,\"message\":\"Area clear; monitoring\"}");
-      }
-    } else stableFrameCount = 0;
-  }
-}
-
-bool makeCroppedJpeg(camera_fb_t* fb, uint8_t** out, size_t* outLen) {
-  if (deviceZoom <= 1.01f) return false;
-  uint8_t* rgb = nullptr; size_t rgbBytes = 0;
-  if (!decodeRgb(fb, &rgb, &rgbBytes)) return false;
-  uint16_t cropW = (uint16_t)(fb->width / deviceZoom);
-  uint16_t cropH = (uint16_t)(fb->height / deviceZoom);
-  if (cropW < 32 || cropH < 32) { free(rgb); return false; }
-  uint16_t left = (fb->width - cropW) / 2;
-  uint16_t top = (fb->height - cropH) / 2;
-  size_t cropBytes = (size_t)cropW * cropH * 3;
-  uint8_t* crop = (uint8_t*)largeAlloc(cropBytes);
-  if (!crop) { free(rgb); return false; }
-  for (uint16_t y = 0; y < cropH; ++y) {
-    size_t src = ((size_t)(top + y) * fb->width + left) * 3;
-    size_t dst = (size_t)y * cropW * 3;
-    memcpy(crop + dst, rgb + src, (size_t)cropW * 3);
-  }
-  free(rgb);
-  bool ok = fmt2jpg(crop, cropBytes, cropW, cropH, PIXFORMAT_RGB888, currentQuality, out, outLen);
-  free(crop);
-  return ok;
-}
-
-void sendFrame(camera_fb_t* fb) {
-  if (!wsConnected || !wsAuthenticated || !fb) return;
-  if (deviceZoom <= 1.01f) {
-    renderSocket.sendBIN(fb->buf, fb->len);
-  } else {
-    uint8_t* cropped = nullptr; size_t croppedLen = 0;
-    if (makeCroppedJpeg(fb, &cropped, &croppedLen)) {
-      renderSocket.sendBIN(cropped, croppedLen);
-      free(cropped);
-    } else {
-      // Keep the feed alive if crop allocation/encoding is unavailable.
-      renderSocket.sendBIN(fb->buf, fb->len);
-    }
-  }
-}
-
-void telegramTask(void* parameter) {
-  TelegramJob* job = (TelegramJob*)parameter;
-  if (!job || !job->jpeg) { vTaskDelete(nullptr); return; }
-  WiFiClientSecure client; client.setInsecure();
-  HTTPClient https;
-  String url = String("https://api.telegram.org/bot") + TELEGRAM_BOT_TOKEN + "/sendPhoto";
-  if (https.begin(client, url)) {
-    String boundary = "----JBcamBoundaryA1B2C3";
-    String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n" + String(TELEGRAM_CHAT_ID) +
-                  "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"motion.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n";
-    String tail = "\r\n--" + boundary + "--\r\n";
-    size_t total = head.length() + job->length + tail.length();
-    uint8_t* body = (uint8_t*)largeAlloc(total);
-    if (body) {
-      memcpy(body, head.c_str(), head.length());
-      memcpy(body + head.length(), job->jpeg, job->length);
-      memcpy(body + head.length() + job->length, tail.c_str(), tail.length());
-      https.addHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
-      https.setTimeout(12000);
-      int code = https.POST(body, total);
-      lastAlertMessage = (code >= 200 && code < 300) ? "Telegram photo delivered" : String("Telegram HTTP ") + code;
-      free(body);
-    } else lastAlertMessage = "Telegram: insufficient memory";
-    https.end();
-  } else lastAlertMessage = "Telegram connection failed";
-  free(job->jpeg); free(job);
-  Serial.println(lastAlertMessage);
-  vTaskDelete(nullptr);
-}
-
-void handleLocalRoot() {
-  localServer.send(200, "text/html", "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a></p><p><a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p></body></html>");
-}
 void handleLocalStatus() {
   StaticJsonDocument<256> d;
   d["wifi"] = WiFi.status() == WL_CONNECTED ? "connected" : "disconnected";
@@ -663,7 +544,10 @@ void loop() {
     if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(800)) == pdTRUE) {
       camera_fb_t* fb = esp_camera_fb_get();
       if (fb) {
-        updateMotion(fb);
+        if (now - lastMotionAnalysisMs >= MOTION_INTERVAL_MS) {
+          lastMotionAnalysisMs = now;
+          updateMotion(fb);
+        }
         if ((streamEnabled && wsAuthenticated) || (forceSnapshot && wsAuthenticated)) sendFrame(fb);
         forceSnapshot = false;
         esp_camera_fb_return(fb);
