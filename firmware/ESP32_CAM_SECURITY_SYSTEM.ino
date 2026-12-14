@@ -46,10 +46,10 @@ const char* TELEGRAM_CHAT_ID = "9260933788a";   // optional; blank disables Tele
 #define PCLK_GPIO_NUM     22
 
 static const uint32_t WIFI_RETRY_MS = 10000;
-static const uint32_t FRAME_INTERVAL_MS = 120;
-static const uint32_t MOTION_INTERVAL_MS = 450;
+static const uint32_t FRAME_INTERVAL_MS = 90;      // was 120 — target ~11 fps
+static const uint32_t MOTION_INTERVAL_MS = 500;    // was 450 — keep decode out of the stream's way
 static const uint32_t WS_RETRY_MS = 5000;
-static const uint8_t SAMPLE_STEP = 4;
+static const uint8_t SAMPLE_STEP = 4;              // leave at 4 — lowering it slows every motion pass
 
 WebServer localServer(80);
 WebSocketsClient renderSocket;
