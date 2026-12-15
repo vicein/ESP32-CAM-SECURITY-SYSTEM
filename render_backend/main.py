@@ -379,6 +379,7 @@ async def device_ws(ws: WebSocket):
     global device_connected, device_queue, latest_frame, last_frame_at, active_device_ws
     global motion_detected, last_motion_at, motion_events, last_device_message, last_command_ack
     await ws.accept()
+    opened_at = time.monotonic()
     authenticated = False
     sender_task = None
     local_queue = asyncio.Queue(maxsize=40)
@@ -390,9 +391,11 @@ async def device_ws(ws: WebSocket):
             auth = {}
         supplied = str(auth.get("token", ""))
         if auth.get("type") != "auth" or not DEVICE_TOKEN or not hmac.compare_digest(supplied, DEVICE_TOKEN):
+            print(f"device ws rejected: type={auth.get('type')!r} token_present={bool(supplied)}")
             await ws.send_text('{"error":"unauthorized"}')
             await ws.close(code=1008)
             return
+        print("device ws authenticated")
         old_ws = active_device_ws
         active_device_ws = ws
         if old_ws is not None:
@@ -439,8 +442,8 @@ async def device_ws(ws: WebSocket):
                     last_device_message = last_command_ack
                 elif event_type == "status":
                     last_device_message = str(event.get("message", "Camera online"))[:180]
-    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError):
-        pass
+    except (WebSocketDisconnect, asyncio.TimeoutError, RuntimeError) as exc:
+        print(f"device ws ended after {round(time.monotonic() - opened_at, 1)}s: {type(exc).__name__}: {exc}")
     finally:
         if sender_task:
             sender_task.cancel()
