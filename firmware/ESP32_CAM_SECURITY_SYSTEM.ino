@@ -580,17 +580,13 @@ bool initializeCamera() {
   config.pin_xclk = XCLK_GPIO_NUM; config.pin_pclk = PCLK_GPIO_NUM; config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
   config.pin_sccb_sda = SIOD_GPIO_NUM; config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 37000000; config.pixel_format = PIXFORMAT_JPEG;
+  config.xclk_freq_hz = 20000000; config.pixel_format = PIXFORMAT_JPEG;
   config.frame_size = FRAMESIZE_QVGA; config.jpeg_quality = 12;
   config.fb_count = psramFound() ? 4 : 1;
   config.grab_mode = CAMERA_GRAB_LATEST;
   config.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) { Serial.printf("Camera init failed: 0x%x\n", err); return false; }
-  // OV2640 CLKRC internal clock doubler for higher sensor fps. If the camera
-  // becomes unstable, revert xclk to 20000000 and remove the set_reg line.
-  sensor_t* boostedSensor = esp_camera_sensor_get();
-  if (boostedSensor) boostedSensor->set_reg(boostedSensor, 0x11, 0xFF, 0x80);
   return true;
 }
 
