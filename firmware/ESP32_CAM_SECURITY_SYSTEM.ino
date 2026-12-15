@@ -17,6 +17,7 @@
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include "esp_http_server.h"
 
 // -------------------- EDIT THESE SETTINGS --------------------
 const char* WIFI_SSID = "Jb";
@@ -53,6 +54,7 @@ static const uint32_t WS_RETRY_MS = 5000;
 static const uint8_t SAMPLE_STEP = 4;              // leave at 4 — lowering it slows every motion pass
 
 WebServer localServer(80);
+httpd_handle_t streamHttpServer = nullptr;
 WebSocketsClient renderSocket;
 Preferences wifiPrefs;
 String activeWifiSsid, activeWifiPassword;
@@ -491,7 +493,9 @@ void telegramTask(void* parameter) {
 }
 
 void handleLocalRoot() {
-  localServer.send(200, "text/html", "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a></p><p><a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p></body></html>");
+  String html = "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a> &nbsp; <a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p><p><a style='color:#7dd3fc' href='http://";
+  html += WiFi.localIP().toString() + ":81/stream'>Smooth local live stream (same Wi-Fi only)</a></p></body></html>";
+  localServer.send(200, "text/html", html);
 }
 void handleLocalStatus() {
   StaticJsonDocument<320> d;
@@ -508,6 +512,51 @@ void handleLocalCapture() {
   WiFiClient client = localServer.client();
   localServer.setContentLength(fb->len); localServer.send(200, "image/jpeg", "");
   client.write(fb->buf, fb->len); esp_camera_fb_return(fb);
+}
+
+#define LOCAL_STREAM_BOUNDARY "JBcamStreamBoundary"
+static const char* LOCAL_STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" LOCAL_STREAM_BOUNDARY;
+static const char* LOCAL_STREAM_PART_BOUNDARY = "\r\n--" LOCAL_STREAM_BOUNDARY "\r\n";
+static const char* LOCAL_STREAM_PART_HEADER = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+
+esp_err_t localStreamHandler(httpd_req_t* req) {
+  httpd_resp_set_type(req, LOCAL_STREAM_CONTENT_TYPE);
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  char partHeader[64];
+  while (true) {
+    if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(2000)) != pdTRUE) { delay(10); continue; }
+    camera_fb_t* fb = esp_camera_fb_get();
+    xSemaphoreGive(cameraMutex);
+    if (!fb) { delay(10); continue; }
+    size_t headerLen = snprintf(partHeader, sizeof(partHeader), LOCAL_STREAM_PART_HEADER, fb->len);
+    bool clientGone = httpd_resp_send_chunk(req, LOCAL_STREAM_PART_BOUNDARY, strlen(LOCAL_STREAM_PART_BOUNDARY)) != ESP_OK ||
+                      httpd_resp_send_chunk(req, partHeader, headerLen) != ESP_OK ||
+                      httpd_resp_send_chunk(req, (const char*)fb->buf, fb->len) != ESP_OK;
+    esp_camera_fb_return(fb);
+    if (clientGone) break;
+  }
+  return ESP_OK;
+}
+
+void startStreamServer() {
+  if (streamHttpServer) return;
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.server_port = 81;
+  if (httpd_start(&streamHttpServer, &config) == ESP_OK) {
+    httpd_uri_t streamUri = {};
+    streamUri.uri = "/stream";
+    streamUri.method = HTTP_GET;
+    streamUri.handler = localStreamHandler;
+    if (httpd_register_uri_handler(streamHttpServer, &streamUri) != ESP_OK) {
+      Serial.println("Local stream endpoint registration failed");
+      httpd_stop(streamHttpServer);
+      streamHttpServer = nullptr;
+    } else {
+      Serial.print("Local live stream: http://");
+      Serial.print(WiFi.localIP());
+      Serial.println(":81/stream");
+    }
+  }
 }
 
 bool initializeCamera() {
@@ -529,7 +578,10 @@ bool initializeCamera() {
 }
 
 void maintainWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    if (!streamHttpServer) startStreamServer();
+    return;
+  }
   if (millis() - lastWifiRetryMs >= WIFI_RETRY_MS) {
     lastWifiRetryMs = millis(); Serial.println("Wi-Fi disconnected; reconnecting...");
     WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -551,6 +603,7 @@ void setup() {
   if (WiFi.status() == WL_CONNECTED) { Serial.print("Local device page: http://"); Serial.println(WiFi.localIP()); }
   localServer.on("/", HTTP_GET, handleLocalRoot); localServer.on("/status", HTTP_GET, handleLocalStatus);
   localServer.on("/capture", HTTP_GET, handleLocalCapture); localServer.begin();
+  if (WiFi.status() == WL_CONNECTED) startStreamServer();
   lastWifiRetryMs = millis(); lastWsRetryMs = millis() - WS_RETRY_MS;
   Serial.printf("PSRAM: %s | Telegram configured: %s\n", psramFound() ? "yes" : "no", (TELEGRAM_BOT_TOKEN[0] && TELEGRAM_CHAT_ID[0]) ? "yes" : "no");
 }
