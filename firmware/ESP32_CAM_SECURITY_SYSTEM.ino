@@ -70,6 +70,7 @@ bool motionEnabled = true;
 bool telegramEnabled = true;
 bool flashOn = false;
 bool autoFlashOnMotion = false;
+uint32_t dynamicFrameIntervalMs = 250;
 bool motionLatched = false;
 bool havePreviousFrame = false;
 uint8_t motionSensitivity = 9; // percent of sampled pixels changed
@@ -317,6 +318,7 @@ void onRenderEvent(WStype_t type, uint8_t* payload, size_t length) {
     if (err) return;
     if (doc["authenticated"] | false) {
       wsAuthenticated = true;
+      dynamicFrameIntervalMs = 250;
       Serial.println("Render device authentication successful");
       sendStatus("ESP32-CAM authenticated and ready");
       return;
@@ -562,7 +564,7 @@ void loop() {
     lastStatusMs = now;
     sendStatus(String("Telegram: ") + lastAlertMessage);
   }
-  if (now - lastFrameMs >= FRAME_INTERVAL_MS) {
+  if (now - lastFrameMs >= dynamicFrameIntervalMs) {
     lastFrameMs = now;
     if (xSemaphoreTake(cameraMutex, pdMS_TO_TICKS(800)) == pdTRUE) {
       camera_fb_t* fb = esp_camera_fb_get();
@@ -571,7 +573,16 @@ void loop() {
           lastMotionAnalysisMs = now;
           updateMotion(fb);
         }
-        if ((streamEnabled && wsAuthenticated) || (forceSnapshot && wsAuthenticated)) sendFrame(fb);
+        if ((streamEnabled && wsAuthenticated) || (forceSnapshot && wsAuthenticated)) {
+          uint32_t sendStarted = millis();
+          sendFrame(fb);
+          uint32_t sendMs = millis() - sendStarted;
+          if (sendMs > 60) {
+            dynamicFrameIntervalMs = min(dynamicFrameIntervalMs + 30, (uint32_t)350);
+          } else if (sendMs < 30 && dynamicFrameIntervalMs > FRAME_INTERVAL_MS) {
+            dynamicFrameIntervalMs -= 10;
+          }
+        }
         forceSnapshot = false;
         esp_camera_fb_return(fb);
       }
