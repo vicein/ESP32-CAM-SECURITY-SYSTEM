@@ -494,7 +494,7 @@ void telegramTask(void* parameter) {
 
 void handleLocalRoot() {
   String html = "<!doctype html><html><meta name='viewport' content='width=device-width'><title>JB CAM</title><body style='font:18px Arial;background:#101827;color:white;padding:24px'><h2>JB CAM SECURITY</h2><p>Device is running. Open your private Render dashboard for remote controls.</p><p><a style='color:#7dd3fc' href='/status'>Device status JSON</a> &nbsp; <a style='color:#7dd3fc' href='/capture'>Capture JPEG</a></p><p><a style='color:#7dd3fc' href='http://";
-  html += WiFi.localIP().toString() + ":81/stream'>Smooth local live stream (same Wi-Fi only)</a></p></body></html>";
+  html += WiFi.localIP().toString() + ":81/'>Local live view (dashboard style, same Wi-Fi only)</a></p></body></html>";
   localServer.send(200, "text/html", html);
 }
 void handleLocalStatus() {
@@ -538,6 +538,14 @@ esp_err_t localStreamHandler(httpd_req_t* req) {
   return ESP_OK;
 }
 
+static const char LOCAL_VIEW_PAGE[] PROGMEM = R"rawliteral(<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>JB CAM · LOCAL LIVE</title><style>body{margin:0;background:radial-gradient(ellipse at 15% 0%,#102746 0,transparent 32%),#080d18;color:#e8f0ff;font:14px Inter,system-ui,Segoe UI,Arial}header{height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid #1d2c42;background:#0b1423;position:sticky;top:0}.brand{display:flex;align-items:center;gap:12px;font-weight:850;letter-spacing:.09em}.logo{width:36px;height:36px;display:grid;place-items:center;border-radius:12px;background:linear-gradient(140deg,#2563eb,#0891b2);font-size:19px}.brand small{display:block;font-size:9px;color:#8fa2bd;letter-spacing:.18em;margin-top:2px}.pill{display:inline-flex;align-items:center;gap:7px;border:1px solid #263951;background:#122039;padding:7px 10px;border-radius:99px;font-size:11px;color:#c9d8ec}.dot{width:7px;height:7px;border-radius:50%;background:#22d3ee;box-shadow:0 0 12px #22d3ee77}.wrap{max-width:1100px;margin:24px auto;padding:0 16px 30px}.panel{background:linear-gradient(155deg,#14233a,#101a2b);border:1px solid #263951;border-radius:15px;overflow:hidden;box-shadow:0 14px 38px #0002}.panelhead{padding:13px 16px;border-bottom:1px solid #24364e;font-size:13px;letter-spacing:.06em;display:flex;justify-content:space-between;align-items:center}.panelbody{padding:14px}.camera-wrap{position:relative;background:#030712;aspect-ratio:4/3;border-radius:10px;display:grid;place-items:center;overflow:hidden}.camera-wrap img{width:100%;height:100%;object-fit:contain}.tag{font-size:10px;background:#020617bb;border:1px solid #ffffff22;padding:6px 8px;border-radius:7px;color:#dbeafe;position:absolute}.live{left:12px;top:12px}.clock{right:12px;top:12px}.foot{color:#657991;text-align:center;font-size:10px;margin-top:18px}</style></head><body><header><div class='brand'><div class='logo'>◉</div><div>JB CAM<small>LOCAL LIVE VIEW · SAME WI-FI</small></div></div><span class='pill'><i class='dot'></i>LAN STREAM</span></header><main class='wrap'><section class='panel'><div class='panelhead'><span>◉ &nbsp; LIVE CAMERA FEED</span><span class='pill'>MJPEG · PORT 81</span></div><div class='panelbody'><div class='camera-wrap'><img id='live' src='/stream' alt='Live feed'><span class='tag live'>● LIVE</span><span class='tag clock' id='clock'>--:--:--</span></div></div></section><p class='foot'>JB CAM SECURITY · ESP32-CAM LOCAL STREAM · NOT EXPOSED TO INTERNET</p></main><script>setInterval(()=>{document.getElementById('clock').textContent=new Date().toLocaleTimeString()},1000);document.getElementById('live').onerror=()=>{setTimeout(()=>{document.getElementById('live').src='/stream?r='+Date.now()},2000)};</script></body></html>)rawliteral";
+
+esp_err_t localStreamPageHandler(httpd_req_t* req) {
+  httpd_resp_set_type(req, "text/html");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, LOCAL_VIEW_PAGE, strlen(LOCAL_VIEW_PAGE));
+}
+
 void startStreamServer() {
   if (streamHttpServer) return;
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
@@ -547,14 +555,19 @@ void startStreamServer() {
     streamUri.uri = "/stream";
     streamUri.method = HTTP_GET;
     streamUri.handler = localStreamHandler;
-    if (httpd_register_uri_handler(streamHttpServer, &streamUri) != ESP_OK) {
+    httpd_uri_t pageUri = {};
+    pageUri.uri = "/";
+    pageUri.method = HTTP_GET;
+    pageUri.handler = localStreamPageHandler;
+    if (httpd_register_uri_handler(streamHttpServer, &streamUri) != ESP_OK ||
+        httpd_register_uri_handler(streamHttpServer, &pageUri) != ESP_OK) {
       Serial.println("Local stream endpoint registration failed");
       httpd_stop(streamHttpServer);
       streamHttpServer = nullptr;
     } else {
-      Serial.print("Local live stream: http://");
+      Serial.print("Local live view: http://");
       Serial.print(WiFi.localIP());
-      Serial.println(":81/stream");
+      Serial.println(":81/");
     }
   }
 }
@@ -567,13 +580,17 @@ bool initializeCamera() {
   config.pin_xclk = XCLK_GPIO_NUM; config.pin_pclk = PCLK_GPIO_NUM; config.pin_vsync = VSYNC_GPIO_NUM; config.pin_href = HREF_GPIO_NUM;
   config.pin_sccb_sda = SIOD_GPIO_NUM; config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM; config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = 20000000; config.pixel_format = PIXFORMAT_JPEG;
+  config.xclk_freq_hz = 37000000; config.pixel_format = PIXFORMAT_JPEG;
   config.frame_size = FRAMESIZE_QVGA; config.jpeg_quality = 12;
-  config.fb_count = psramFound() ? 2 : 1;
+  config.fb_count = psramFound() ? 4 : 1;
   config.grab_mode = CAMERA_GRAB_LATEST;
   config.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) { Serial.printf("Camera init failed: 0x%x\n", err); return false; }
+  // OV2640 CLKRC internal clock doubler for higher sensor fps. If the camera
+  // becomes unstable, revert xclk to 20000000 and remove the set_reg line.
+  sensor_t* boostedSensor = esp_camera_sensor_get();
+  if (boostedSensor) boostedSensor->set_reg(boostedSensor, 0x11, 0xFF, 0x80);
   return true;
 }
 
